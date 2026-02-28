@@ -5,12 +5,14 @@ mod code_indenter;
 pub mod cpp;
 mod cpp_receiver;
 pub mod csharp;
+pub mod dioxus;
 pub mod rust;
 pub mod typescript;
 pub mod unrealcpp;
 mod util;
 
 pub use self::csharp::Csharp;
+pub use self::dioxus::Dioxus;
 pub use self::rust::Rust;
 pub use self::typescript::{ImportExtension, TypeScript};
 pub use self::unrealcpp::UnrealCpp;
