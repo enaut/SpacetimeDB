@@ -1,6 +1,5 @@
 ---
 source: crates/codegen/tests/codegen.rs
-assertion_line: 88
 expression: outfiles
 ---
 "add_player_reducer.rs" = '''
@@ -539,133 +538,27 @@ pub enum ConnectionState {
     Error,
 }
 
-const RECONNECT_BASE_DELAY_MS: u64 = 400;
-const RECONNECT_MAX_DELAY_MS: u64 = 10_000;
-const RECONNECT_JITTER_MS: u64 = 300;
-const MAX_RECONNECT_ATTEMPTS: u32 = 0;
-
-#[must_use]
-fn should_retry_reconnect(attempt: u32) -> bool {
-    MAX_RECONNECT_ATTEMPTS == 0 || attempt <= MAX_RECONNECT_ATTEMPTS
-}
-
-#[must_use]
-fn reconnect_delay_ms(attempt: u32) -> u64 {
-    let shift = attempt.min(8);
-    let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
-    let base_ms = RECONNECT_BASE_DELAY_MS.saturating_mul(factor).min(RECONNECT_MAX_DELAY_MS);
-    let jitter = (u64::from(attempt).saturating_mul(137)) % RECONNECT_JITTER_MS.max(1);
-    base_ms.saturating_add(jitter)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-struct ThreadSleep {
-    done: Arc<std::sync::atomic::AtomicBool>,
-    started: bool,
-    delay_ms: u64,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl ThreadSleep {
-    fn new(delay_ms: u64) -> Self {
-        Self {
-            done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            started: false,
-            delay_ms,
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl std::future::Future for ThreadSleep {
-    type Output = ();
-
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
-        if self.done.load(std::sync::atomic::Ordering::Acquire) {
-            return std::task::Poll::Ready(());
-        }
-
-        if !self.started {
-            self.started = true;
-            let done = Arc::clone(&self.done);
-            let delay_ms = self.delay_ms;
-            let waker = cx.waker().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                done.store(true, std::sync::atomic::Ordering::Release);
-                waker.wake();
-            });
-        }
-
-        std::task::Poll::Pending
-    }
-}
-
-async fn reconnect_sleep(delay_ms: u64) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        ThreadSleep::new(delay_ms).await;
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let delay_clamped = delay_ms.min(i32::MAX as u64) as i32;
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Some(window) = web_sys::window() {
-                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    &resolve,
-                    delay_clamped,
-                );
-            }
-        });
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-    }
-}
-
-#[must_use]
-fn is_fatal_connection_error(err: &spacetimedb_sdk::Error) -> bool {
-    let msg = err.to_string().to_ascii_lowercase();
-    msg.contains("http error: 401")
-        || msg.contains("http error: 403")
-        || msg.contains("status: 401")
-        || msg.contains("status: 403")
-        || msg.contains("status 401")
-        || msg.contains("status 403")
-        || msg.contains(": 401")
-        || msg.contains(": 403")
-        || msg.contains(" 401 ")
-        || msg.contains(" 403 ")
-        || msg.ends_with(" 401")
-        || msg.ends_with(" 403")
-        || msg.contains("unauthorized")
-        || msg.contains("forbidden")
-        || msg.contains("invalid credentials")
-        || msg.contains("invalid token")
-        || msg.contains("token expired")
-}
-
 /// Initialize the SpacetimeDB context provider at the root of your application.
 ///
 /// This hook must be called at the root component before using any other SpacetimeDB hooks.
 /// It creates all table signals at root level to ensure they outlive child components.
+/// The Rust SDK reconnects established sessions and replays subscriptions automatically.
+/// Initial connection failures are reported through `use_connection_error()`.
 ///
 /// # Arguments
 /// * `uri` - The SpacetimeDB server URI
 /// * `module_name` - The module name to connect to
-/// * `token` - An optional OpenID Connect compliant JSON Web Token (JWT) for authentication.
-///   If `None` is passed or this method is not called, SpacetimeDB will generate a new Identity
-///   and sign a new private access token for the connection.
+/// * `token` - An optional JWT. If omitted, SpacetimeDB assigns a new Identity.
+///   If supplied, keep it current so the SDK can refresh it during reconnects.
 #[must_use]
 pub fn use_spacetimedb_context_provider(uri: &str, module_name: &str, token: Option<impl ToString>) -> SpacetimeDbContext {
     let uri = uri.to_string();
     let module_name = module_name.to_string();
-    let token = token.map(|t| t.to_string());
-    let initial_caller_token = token.clone();
-    let caller_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(initial_caller_token)));
-    let active_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(token.clone())));
-    if let (Ok(mut caller_store), Ok(mut token_store)) = (caller_token.lock(), active_token.lock()) {
-        if *caller_store != token {
-            *caller_store = token.clone();
-            *token_store = token.clone();
+    let token = token.map(|token| token.to_string());
+    let caller_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(token.clone())));
+    if let Ok(mut caller_token) = caller_token.lock() {
+        if *caller_token != token {
+            *caller_token = token;
         }
     }
 
@@ -697,278 +590,207 @@ pub fn use_spacetimedb_context_provider(uri: &str, module_name: &str, token: Opt
         let mut connection = connection;
         let mut state = state;
         let mut error = error;
+        let caller_token = caller_token.clone();
         let uri = uri.clone();
         let module_name = module_name.clone();
-        let active_token = active_token.clone();
-        let table_signals = table_signals.clone();
+        let mut table_signals = table_signals.clone();
 
         spawn(async move {
-            let mut reconnect_attempt: u32 = 0;
+            state.set(ConnectionState::Connecting);
+            let token_for_build = caller_token
+                .lock()
+                .ok()
+                .and_then(|token| token.clone());
 
-            loop {
-                if reconnect_attempt == 0 {
-                    state.set(ConnectionState::Connecting);
-                } else {
-                    let delay_ms = reconnect_delay_ms(reconnect_attempt);
-                    state.set(ConnectionState::Reconnecting { attempt: reconnect_attempt, delay_ms });
-                }
-
-                let token_for_build = active_token
-                    .lock()
-                    .ok()
-                    .and_then(|token| token.clone());
-                let had_user_token = token_for_build.is_some();
-
-                let disconnect_fatal: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
-                let disconnect_fatal_on_disconnect = disconnect_fatal.clone();
-
-                let mut connection_on_disconnect = connection.clone();
-                let mut state_on_disconnect = state.clone();
-                let mut error_on_disconnect = error.clone();
-                let mut state_on_connect = state.clone();
-                let mut error_on_connect = error.clone();
-                let mut table_signals_on_connect = table_signals.clone();
-                let active_token_on_connect = active_token.clone();
-
-                let conn_builder = DbConnection::builder()
-                    .with_uri(&uri)
-                    .with_database_name(&module_name)
-                    .with_token(token_for_build.clone())
-                    .on_connect(move |conn, identity, token| {
-                    // Populate initial rows for idc_outbox
-                    let current: Vec<IdcOutbox> = conn.db.idc_outbox().iter().collect();
-                    table_signals_on_connect.idc_outbox.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.idc_outbox().on_insert(move |ctx, _row| {
-                        let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
-                        table_signals_on_connect.idc_outbox.set(updated);
-                    });
-                    conn.db.idc_outbox().on_update(move |ctx, _old, _new| {
-                        let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
-                        table_signals_on_connect.idc_outbox.set(updated);
-                    });
-                    conn.db.idc_outbox().on_delete(move |ctx, _row| {
-                        let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
-                        table_signals_on_connect.idc_outbox.set(updated);
-                    });
-                    // Populate initial rows for logged_out_player
-                    let current: Vec<Player> = conn.db.logged_out_player().iter().collect();
-                    table_signals_on_connect.logged_out_player.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.logged_out_player().on_insert(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
-                        table_signals_on_connect.logged_out_player.set(updated);
-                    });
-                    conn.db.logged_out_player().on_update(move |ctx, _old, _new| {
-                        let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
-                        table_signals_on_connect.logged_out_player.set(updated);
-                    });
-                    conn.db.logged_out_player().on_delete(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
-                        table_signals_on_connect.logged_out_player.set(updated);
-                    });
-                    // Populate initial rows for my_player
-                    let current: Vec<Player> = conn.db.my_player().iter().collect();
-                    table_signals_on_connect.my_player.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.my_player().on_insert(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.my_player().iter().collect();
-                        table_signals_on_connect.my_player.set(updated);
-                    });
-                    conn.db.my_player().on_delete(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.my_player().iter().collect();
-                        table_signals_on_connect.my_player.set(updated);
-                    });
-                    // Populate initial rows for person
-                    let current: Vec<Person> = conn.db.person().iter().collect();
-                    table_signals_on_connect.person.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.person().on_insert(move |ctx, _row| {
-                        let updated: Vec<Person> = ctx.db.person().iter().collect();
-                        table_signals_on_connect.person.set(updated);
-                    });
-                    conn.db.person().on_update(move |ctx, _old, _new| {
-                        let updated: Vec<Person> = ctx.db.person().iter().collect();
-                        table_signals_on_connect.person.set(updated);
-                    });
-                    conn.db.person().on_delete(move |ctx, _row| {
-                        let updated: Vec<Person> = ctx.db.person().iter().collect();
-                        table_signals_on_connect.person.set(updated);
-                    });
-                    // Populate initial rows for player
-                    let current: Vec<Player> = conn.db.player().iter().collect();
-                    table_signals_on_connect.player.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.player().on_insert(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.player().iter().collect();
-                        table_signals_on_connect.player.set(updated);
-                    });
-                    conn.db.player().on_update(move |ctx, _old, _new| {
-                        let updated: Vec<Player> = ctx.db.player().iter().collect();
-                        table_signals_on_connect.player.set(updated);
-                    });
-                    conn.db.player().on_delete(move |ctx, _row| {
-                        let updated: Vec<Player> = ctx.db.player().iter().collect();
-                        table_signals_on_connect.player.set(updated);
-                    });
-                    // Populate initial rows for test_d
-                    let current: Vec<TestD> = conn.db.test_d().iter().collect();
-                    table_signals_on_connect.test_d.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.test_d().on_insert(move |ctx, _row| {
-                        let updated: Vec<TestD> = ctx.db.test_d().iter().collect();
-                        table_signals_on_connect.test_d.set(updated);
-                    });
-                    conn.db.test_d().on_delete(move |ctx, _row| {
-                        let updated: Vec<TestD> = ctx.db.test_d().iter().collect();
-                        table_signals_on_connect.test_d.set(updated);
-                    });
-                    // Populate initial rows for test_e_view
-                    let current: Vec<TestE> = conn.db.test_e_view().iter().collect();
-                    table_signals_on_connect.test_e_view.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.test_e_view().on_insert(move |ctx, _row| {
-                        let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
-                        table_signals_on_connect.test_e_view.set(updated);
-                    });
-                    conn.db.test_e_view().on_update(move |ctx, _old, _new| {
-                        let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
-                        table_signals_on_connect.test_e_view.set(updated);
-                    });
-                    conn.db.test_e_view().on_delete(move |ctx, _row| {
-                        let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
-                        table_signals_on_connect.test_e_view.set(updated);
-                    });
-                    // Populate initial rows for test_f
-                    let current: Vec<TestFoobar> = conn.db.test_f().iter().collect();
-                    table_signals_on_connect.test_f.set(current);
-
-                    // Keep signal in sync on changes
-                    conn.db.test_f().on_insert(move |ctx, _row| {
-                        let updated: Vec<TestFoobar> = ctx.db.test_f().iter().collect();
-                        table_signals_on_connect.test_f.set(updated);
-                    });
-                    conn.db.test_f().on_delete(move |ctx, _row| {
-                        let updated: Vec<TestFoobar> = ctx.db.test_f().iter().collect();
-                        table_signals_on_connect.test_f.set(updated);
-                    });
-                        if !had_user_token {
-                            if let Ok(mut token_store) = active_token_on_connect.lock() {
-                                *token_store = Some(token.to_string());
-                            }
-                        }
-
-                        // Store the assigned Identity and private access token in state so the app
-                        // can persist the token (JWT) and reuse it for future reconnections via `with_token`.
-                        error_on_connect.set(None);
-                        state_on_connect.set(ConnectionState::Connected(identity, token.to_string()));
-                    })
-                    .on_disconnect(move |_ctx, err: Option<spacetimedb_sdk::Error>| {
-                        connection_on_disconnect.set(None);
-                        if let Some(e) = err {
-                            error_on_disconnect.set(Some::<String>(e.to_string()));
-                            if is_fatal_connection_error(&e) {
-                                if let Ok(mut fatal) = disconnect_fatal_on_disconnect.lock() {
-                                    *fatal = true;
-                                }
-                            }
-                        }
-                        state_on_disconnect.set(ConnectionState::Disconnected);
-                    });
-                #[cfg(target_arch = "wasm32")]
-                let build_res = conn_builder.build().await;
-                #[cfg(not(target_arch = "wasm32"))]
-                let build_res = conn_builder.build();
-                let conn = match build_res {
-                    Ok(conn) => conn,
-                    Err(e) => {
-                        connection.set(None);
-                        error.set(Some::<String>(e.to_string()));
-                        if is_fatal_connection_error(&e) {
-                            state.set(ConnectionState::Error);
-                            let failed_token = token_for_build.clone();
-                            loop {
-                                reconnect_sleep(1000).await;
-                                let current_token = active_token.lock().ok().and_then(|t| t.clone());
-                                if current_token != failed_token {
-                                    reconnect_attempt = 0;
-                                    break;
-                                }
-                            }
-                            continue;
-                        }
-                        reconnect_attempt = reconnect_attempt.saturating_add(1);
-                        if !should_retry_reconnect(reconnect_attempt) {
-                            state.set(ConnectionState::Error);
-                            break;
-                        }
-                        let delay_ms = reconnect_delay_ms(reconnect_attempt);
-                        state.set(ConnectionState::Reconnecting { attempt: reconnect_attempt, delay_ms });
-                        reconnect_sleep(delay_ms).await;
-                        continue;
+            let mut builder = DbConnection::builder()
+                .with_uri(&uri)
+                .with_database_name(&module_name)
+                .with_token(token_for_build.clone())
+                .with_automatic_reconnect();
+            if token_for_build.is_some() {
+                let token_provider = caller_token.clone();
+                builder = builder.with_token_provider(move || {
+                    let token = token_provider
+                        .lock()
+                        .ok()
+                        .and_then(|token| token.clone());
+                    async move {
+                        token.ok_or_else(|| spacetimedb_sdk::Error::TokenProvider {
+                            message: "No caller token is available to refresh".to_string(),
+                        })
                     }
-                };
-
-                let shared_conn: Arc<DbConnection> = Arc::new(conn);
-                connection.set(Some(shared_conn.clone()));
-                reconnect_attempt = 0;
-
-                let run_result = shared_conn.run_async().await;
-                connection.set(None);
-
-                let disconnected_with_fatal_error = disconnect_fatal
-                    .lock()
-                    .ok()
-                    .map(|fatal| *fatal)
-                    .unwrap_or(false);
-                if disconnected_with_fatal_error {
-                    state.set(ConnectionState::Error);
-                    let failed_token = token_for_build.clone();
-                    loop {
-                        reconnect_sleep(1000).await;
-                        let current_token = active_token.lock().ok().and_then(|t| t.clone());
-                        if current_token != failed_token {
-                            reconnect_attempt = 0;
-                            break;
-                        }
-                    }
-                    continue;
-                }
-
-                if let Err(e) = run_result {
-                    error.set(Some::<String>(e.to_string()));
-                    if is_fatal_connection_error(&e) {
-                        state.set(ConnectionState::Error);
-                        let failed_token = token_for_build.clone();
-                        loop {
-                            reconnect_sleep(1000).await;
-                            let current_token = active_token.lock().ok().and_then(|t| t.clone());
-                            if current_token != failed_token {
-                                reconnect_attempt = 0;
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-                }
-
-                reconnect_attempt = reconnect_attempt.saturating_add(1);
-                if !should_retry_reconnect(reconnect_attempt) {
-                    state.set(ConnectionState::Error);
-                    break;
-                }
-
-                let delay_ms = reconnect_delay_ms(reconnect_attempt);
-                state.set(ConnectionState::Reconnecting { attempt: reconnect_attempt, delay_ms });
-                reconnect_sleep(delay_ms).await;
+                });
             }
+
+            let mut table_signals_on_connect = table_signals.clone();
+            let mut state_on_connect = state.clone();
+            let mut error_on_connect = error.clone();
+            builder = builder.on_connect(move |conn, identity, token| {
+                let current: Vec<IdcOutbox> = conn.db.idc_outbox().iter().collect();
+                table_signals_on_connect.idc_outbox.set(current);
+                conn.db.idc_outbox().on_insert(move |ctx, _row| {
+                    let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
+                    table_signals_on_connect.idc_outbox.set(updated);
+                });
+                conn.db.idc_outbox().on_update(move |ctx, _old, _new| {
+                    let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
+                    table_signals_on_connect.idc_outbox.set(updated);
+                });
+                conn.db.idc_outbox().on_delete(move |ctx, _row| {
+                    let updated: Vec<IdcOutbox> = ctx.db.idc_outbox().iter().collect();
+                    table_signals_on_connect.idc_outbox.set(updated);
+                });
+                let current: Vec<Player> = conn.db.logged_out_player().iter().collect();
+                table_signals_on_connect.logged_out_player.set(current);
+                conn.db.logged_out_player().on_insert(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
+                    table_signals_on_connect.logged_out_player.set(updated);
+                });
+                conn.db.logged_out_player().on_update(move |ctx, _old, _new| {
+                    let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
+                    table_signals_on_connect.logged_out_player.set(updated);
+                });
+                conn.db.logged_out_player().on_delete(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.logged_out_player().iter().collect();
+                    table_signals_on_connect.logged_out_player.set(updated);
+                });
+                let current: Vec<Player> = conn.db.my_player().iter().collect();
+                table_signals_on_connect.my_player.set(current);
+                conn.db.my_player().on_insert(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.my_player().iter().collect();
+                    table_signals_on_connect.my_player.set(updated);
+                });
+                conn.db.my_player().on_delete(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.my_player().iter().collect();
+                    table_signals_on_connect.my_player.set(updated);
+                });
+                let current: Vec<Person> = conn.db.person().iter().collect();
+                table_signals_on_connect.person.set(current);
+                conn.db.person().on_insert(move |ctx, _row| {
+                    let updated: Vec<Person> = ctx.db.person().iter().collect();
+                    table_signals_on_connect.person.set(updated);
+                });
+                conn.db.person().on_update(move |ctx, _old, _new| {
+                    let updated: Vec<Person> = ctx.db.person().iter().collect();
+                    table_signals_on_connect.person.set(updated);
+                });
+                conn.db.person().on_delete(move |ctx, _row| {
+                    let updated: Vec<Person> = ctx.db.person().iter().collect();
+                    table_signals_on_connect.person.set(updated);
+                });
+                let current: Vec<Player> = conn.db.player().iter().collect();
+                table_signals_on_connect.player.set(current);
+                conn.db.player().on_insert(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.player().iter().collect();
+                    table_signals_on_connect.player.set(updated);
+                });
+                conn.db.player().on_update(move |ctx, _old, _new| {
+                    let updated: Vec<Player> = ctx.db.player().iter().collect();
+                    table_signals_on_connect.player.set(updated);
+                });
+                conn.db.player().on_delete(move |ctx, _row| {
+                    let updated: Vec<Player> = ctx.db.player().iter().collect();
+                    table_signals_on_connect.player.set(updated);
+                });
+                let current: Vec<TestD> = conn.db.test_d().iter().collect();
+                table_signals_on_connect.test_d.set(current);
+                conn.db.test_d().on_insert(move |ctx, _row| {
+                    let updated: Vec<TestD> = ctx.db.test_d().iter().collect();
+                    table_signals_on_connect.test_d.set(updated);
+                });
+                conn.db.test_d().on_delete(move |ctx, _row| {
+                    let updated: Vec<TestD> = ctx.db.test_d().iter().collect();
+                    table_signals_on_connect.test_d.set(updated);
+                });
+                let current: Vec<TestE> = conn.db.test_e_view().iter().collect();
+                table_signals_on_connect.test_e_view.set(current);
+                conn.db.test_e_view().on_insert(move |ctx, _row| {
+                    let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
+                    table_signals_on_connect.test_e_view.set(updated);
+                });
+                conn.db.test_e_view().on_update(move |ctx, _old, _new| {
+                    let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
+                    table_signals_on_connect.test_e_view.set(updated);
+                });
+                conn.db.test_e_view().on_delete(move |ctx, _row| {
+                    let updated: Vec<TestE> = ctx.db.test_e_view().iter().collect();
+                    table_signals_on_connect.test_e_view.set(updated);
+                });
+                let current: Vec<TestFoobar> = conn.db.test_f().iter().collect();
+                table_signals_on_connect.test_f.set(current);
+                conn.db.test_f().on_insert(move |ctx, _row| {
+                    let updated: Vec<TestFoobar> = ctx.db.test_f().iter().collect();
+                    table_signals_on_connect.test_f.set(updated);
+                });
+                conn.db.test_f().on_delete(move |ctx, _row| {
+                    let updated: Vec<TestFoobar> = ctx.db.test_f().iter().collect();
+                    table_signals_on_connect.test_f.set(updated);
+                });
+                error_on_connect.set(None);
+                state_on_connect.set(ConnectionState::Connected(identity, token.to_string()));
+            });
+
+            let mut state_on_reconnect = state.clone();
+            let mut error_on_reconnect = error.clone();
+            builder = builder.on_automatic_reconnect(move |_conn, identity, token| {
+                error_on_reconnect.set(None);
+                state_on_reconnect.set(ConnectionState::Connected(identity, token.to_string()));
+            });
+
+            let mut connection_on_connect_error = connection.clone();
+            let mut state_on_connect_error = state.clone();
+            let mut error_on_connect_error = error.clone();
+            builder = builder.on_connect_error(move |_ctx, err, next| {
+                error_on_connect_error.set(Some(err.to_string()));
+                if let Some(next) = next {
+                    state_on_connect_error.set(ConnectionState::Reconnecting {
+                        attempt: next.attempt,
+                        delay_ms: next.delay.as_millis().min(u64::MAX as u128) as u64,
+                    });
+                } else {
+                    connection_on_connect_error.set(None);
+                    state_on_connect_error.set(ConnectionState::Error);
+                }
+            });
+
+            let mut connection_on_disconnect = connection.clone();
+            let mut state_on_disconnect = state;
+            let mut error_on_disconnect = error;
+            let conn_builder = builder.on_disconnect(move |_ctx, err, next| {
+                let error_message = err.map(|err| err.to_string());
+                error_on_disconnect.set(error_message.clone());
+                if let Some(next) = next {
+                    state_on_disconnect.set(ConnectionState::Reconnecting {
+                        attempt: next.attempt,
+                        delay_ms: next.delay.as_millis().min(u64::MAX as u128) as u64,
+                    });
+                } else {
+                    connection_on_disconnect.set(None);
+                    state_on_disconnect.set(if error_message.is_some() {
+                        ConnectionState::Error
+                    } else {
+                        ConnectionState::Disconnected
+                    });
+                }
+            });
+
+            #[cfg(target_arch = "wasm32")]
+            let build_res = conn_builder.build().await;
+            #[cfg(not(target_arch = "wasm32"))]
+            let build_res = conn_builder.build();
+            let conn = match build_res {
+                Ok(conn) => conn,
+                Err(err) => {
+                    error.set(Some(err.to_string()));
+                    state.set(ConnectionState::Error);
+                    return;
+                }
+            };
+
+            let shared_conn = Arc::new(conn);
+            connection.set(Some(shared_conn.clone()));
+            let _ = shared_conn.run_async().await;
+            connection.set(None);
         });
     });
 
@@ -1003,14 +825,14 @@ pub fn use_subscription(queries: &[&str]) {
     let last_conn: SyncSignal<Option<SharedConnection>> = use_signal_sync(|| None);
 
     use_effect(move || {
-        // transition (None->Some on connect, Some->None on disconnect, Some(a)->Some(b) on reconnect).
+        // Subscribe once per connection object; the SDK handles reconnect replay.
         let current = conn_signal();
         let mut last = last_conn;
 
         match current.as_ref() {
             None => {
-                // Connection lost: clear the tracker so the next connection
-                // instance will trigger a fresh subscribe.
+                // Clear the tracker when this connection has ended.
+                // A later connection instance will subscribe again.
                 // peek() avoids creating a reactive dependency that would loop.
                 if last.peek().is_some() {
                     last.set(None);
@@ -1022,7 +844,7 @@ pub fn use_subscription(queries: &[&str]) {
                     // Same connection instance – already subscribed, nothing to do.
                     return;
                 }
-                // New or reconnected instance – store it and subscribe.
+                // New connection instance – store it and subscribe.
                 last.set(Some(conn.clone()));
                 let queries = queries.clone();
                 conn.subscription_builder()
@@ -4133,6 +3955,10 @@ impl __sdk::DbContext for DbConnection {
         self.imp.is_active()
     }
 
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
+    }
+
     fn disconnect(&self) -> __sdk::Result<()> {
         self.imp.disconnect()
     }
@@ -4352,6 +4178,10 @@ impl __sdk::DbContext for EventContext {
         self.imp.is_active()
     }
 
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
+    }
+
     fn disconnect(&self) -> __sdk::Result<()> {
         self.imp.disconnect()
     }
@@ -4428,6 +4258,10 @@ impl __sdk::DbContext for ReducerEventContext {
         self.imp.is_active()
     }
 
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
+    }
+
     fn disconnect(&self) -> __sdk::Result<()> {
         self.imp.disconnect()
     }
@@ -4500,6 +4334,10 @@ impl __sdk::DbContext for ProcedureEventContext {
         self.imp.is_active()
     }
 
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
+    }
+
     fn disconnect(&self) -> __sdk::Result<()> {
         self.imp.disconnect()
     }
@@ -4570,6 +4408,10 @@ impl __sdk::DbContext for SubscriptionEventContext {
 
     fn is_active(&self) -> bool {
         self.imp.is_active()
+    }
+
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
     }
 
     fn disconnect(&self) -> __sdk::Result<()> {
@@ -4646,6 +4488,10 @@ impl __sdk::DbContext for ErrorContext {
 
     fn is_active(&self) -> bool {
         self.imp.is_active()
+    }
+
+    fn is_reconnecting(&self) -> bool {
+        self.imp.is_reconnecting()
     }
 
     fn disconnect(&self) -> __sdk::Result<()> {

@@ -1,4 +1,4 @@
-//! Code generation for Dioxus v0.7 signals and hooks with SpacetimeDB v2.0.
+//! Code generation for Dioxus v0.7 signals and hooks with the SpacetimeDB v2 Rust SDK.
 //!
 //! Generates a `dioxus.rs` module that wraps the standard Rust SDK types with Dioxus
 //! reactive signals and hooks. This provides:
@@ -644,9 +644,6 @@ fn generate_dioxus_hooks(module: &ModuleDef, visibility: CodegenVisibility) -> O
     writeln!(out, "}}");
     writeln!(out);
 
-    write_reconnect_helpers(out);
-    writeln!(out);
-
     // use_spacetimedb_context_provider
     write_context_provider(out, &tables);
     writeln!(out);
@@ -741,145 +738,6 @@ fn generate_dioxus_hooks(module: &ModuleDef, visibility: CodegenVisibility) -> O
     }
 }
 
-fn write_reconnect_helpers(out: &mut Indenter) {
-    writeln!(out, "const RECONNECT_BASE_DELAY_MS: u64 = 400;");
-    writeln!(out, "const RECONNECT_MAX_DELAY_MS: u64 = 10_000;");
-    writeln!(out, "const RECONNECT_JITTER_MS: u64 = 300;");
-    writeln!(out, "const MAX_RECONNECT_ATTEMPTS: u32 = 0;");
-    writeln!(out);
-    writeln!(out, "#[must_use]");
-    writeln!(out, "fn should_retry_reconnect(attempt: u32) -> bool {{");
-    writeln!(
-        out,
-        "    MAX_RECONNECT_ATTEMPTS == 0 || attempt <= MAX_RECONNECT_ATTEMPTS"
-    );
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "#[must_use]");
-    writeln!(out, "fn reconnect_delay_ms(attempt: u32) -> u64 {{");
-    writeln!(out, "    let shift = attempt.min(8);");
-    writeln!(out, "    let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);");
-    writeln!(
-        out,
-        "    let base_ms = RECONNECT_BASE_DELAY_MS.saturating_mul(factor).min(RECONNECT_MAX_DELAY_MS);"
-    );
-    writeln!(
-        out,
-        "    let jitter = (u64::from(attempt).saturating_mul(137)) % RECONNECT_JITTER_MS.max(1);"
-    );
-    writeln!(out, "    base_ms.saturating_add(jitter)");
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "#[cfg(not(target_arch = \"wasm32\"))]");
-    writeln!(out, "struct ThreadSleep {{");
-    writeln!(out, "    done: Arc<std::sync::atomic::AtomicBool>,");
-    writeln!(out, "    started: bool,");
-    writeln!(out, "    delay_ms: u64,");
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "#[cfg(not(target_arch = \"wasm32\"))]");
-    writeln!(out, "impl ThreadSleep {{");
-    writeln!(out, "    fn new(delay_ms: u64) -> Self {{");
-    writeln!(out, "        Self {{");
-    writeln!(
-        out,
-        "            done: Arc::new(std::sync::atomic::AtomicBool::new(false)),"
-    );
-    writeln!(out, "            started: false,");
-    writeln!(out, "            delay_ms,");
-    writeln!(out, "        }}");
-    writeln!(out, "    }}");
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "#[cfg(not(target_arch = \"wasm32\"))]");
-    writeln!(out, "impl std::future::Future for ThreadSleep {{");
-    writeln!(out, "    type Output = ();");
-    writeln!(out);
-    writeln!(
-        out,
-        "    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {{"
-    );
-    writeln!(
-        out,
-        "        if self.done.load(std::sync::atomic::Ordering::Acquire) {{"
-    );
-    writeln!(out, "            return std::task::Poll::Ready(());");
-    writeln!(out, "        }}");
-    writeln!(out);
-    writeln!(out, "        if !self.started {{");
-    writeln!(out, "            self.started = true;");
-    writeln!(out, "            let done = Arc::clone(&self.done);");
-    writeln!(out, "            let delay_ms = self.delay_ms;");
-    writeln!(out, "            let waker = cx.waker().clone();");
-    writeln!(out, "            std::thread::spawn(move || {{");
-    writeln!(
-        out,
-        "                std::thread::sleep(std::time::Duration::from_millis(delay_ms));"
-    );
-    writeln!(
-        out,
-        "                done.store(true, std::sync::atomic::Ordering::Release);"
-    );
-    writeln!(out, "                waker.wake();");
-    writeln!(out, "            }});");
-    writeln!(out, "        }}");
-    writeln!(out);
-    writeln!(out, "        std::task::Poll::Pending");
-    writeln!(out, "    }}");
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "async fn reconnect_sleep(delay_ms: u64) {{");
-    writeln!(out, "    #[cfg(not(target_arch = \"wasm32\"))]");
-    writeln!(out, "    {{");
-    writeln!(out, "        ThreadSleep::new(delay_ms).await;");
-    writeln!(out, "    }}");
-    writeln!(out, "    #[cfg(target_arch = \"wasm32\")]");
-    writeln!(out, "    {{");
-    writeln!(out, "        let delay_clamped = delay_ms.min(i32::MAX as u64) as i32;");
-    writeln!(out, "        let promise = js_sys::Promise::new(&mut |resolve, _| {{");
-    writeln!(out, "            if let Some(window) = web_sys::window() {{");
-    writeln!(
-        out,
-        "                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0("
-    );
-    writeln!(out, "                    &resolve,");
-    writeln!(out, "                    delay_clamped,");
-    writeln!(out, "                );");
-    writeln!(out, "            }}");
-    writeln!(out, "        }});");
-    writeln!(
-        out,
-        "        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;"
-    );
-    writeln!(out, "    }}");
-    writeln!(out, "}}");
-    writeln!(out);
-    writeln!(out, "#[must_use]");
-    writeln!(
-        out,
-        "fn is_fatal_connection_error(err: &spacetimedb_sdk::Error) -> bool {{"
-    );
-    writeln!(out, "    let msg = err.to_string().to_ascii_lowercase();");
-    writeln!(out, "    msg.contains(\"http error: 401\")");
-    writeln!(out, "        || msg.contains(\"http error: 403\")");
-    writeln!(out, "        || msg.contains(\"status: 401\")");
-    writeln!(out, "        || msg.contains(\"status: 403\")");
-    writeln!(out, "        || msg.contains(\"status 401\")");
-    writeln!(out, "        || msg.contains(\"status 403\")");
-    writeln!(out, "        || msg.contains(\": 401\")");
-    writeln!(out, "        || msg.contains(\": 403\")");
-    writeln!(out, "        || msg.contains(\" 401 \")");
-    writeln!(out, "        || msg.contains(\" 403 \")");
-    writeln!(out, "        || msg.ends_with(\" 401\")");
-    writeln!(out, "        || msg.ends_with(\" 403\")");
-    writeln!(out, "        || msg.contains(\"unauthorized\")");
-    writeln!(out, "        || msg.contains(\"forbidden\")");
-    writeln!(out, "        || msg.contains(\"invalid credentials\")");
-    writeln!(out, "        || msg.contains(\"invalid token\")");
-    writeln!(out, "        || msg.contains(\"token expired\")");
-    writeln!(out, "}}");
-}
-
 fn write_context_provider(out: &mut Indenter, tables: &[TableInfo]) {
     writeln!(
         out,
@@ -894,19 +752,26 @@ fn write_context_provider(out: &mut Indenter, tables: &[TableInfo]) {
         out,
         "/// It creates all table signals at root level to ensure they outlive child components."
     );
+    writeln!(
+        out,
+        "/// The Rust SDK reconnects established sessions and replays subscriptions automatically."
+    );
+    writeln!(
+        out,
+        "/// Initial connection failures are reported through `use_connection_error()`."
+    );
     writeln!(out, "///");
     writeln!(out, "/// # Arguments");
     writeln!(out, "/// * `uri` - The SpacetimeDB server URI");
     writeln!(out, "/// * `module_name` - The module name to connect to");
     writeln!(
         out,
-        "/// * `token` - An optional OpenID Connect compliant JSON Web Token (JWT) for authentication."
+        "/// * `token` - An optional JWT. If omitted, SpacetimeDB assigns a new Identity."
     );
     writeln!(
         out,
-        "///   If `None` is passed or this method is not called, SpacetimeDB will generate a new Identity"
+        "///   If supplied, keep it current so the SDK can refresh it during reconnects."
     );
-    writeln!(out, "///   and sign a new private access token for the connection.");
     writeln!(out, "#[must_use]");
     writeln!(
         out,
@@ -914,23 +779,14 @@ fn write_context_provider(out: &mut Indenter, tables: &[TableInfo]) {
     );
     writeln!(out, "    let uri = uri.to_string();");
     writeln!(out, "    let module_name = module_name.to_string();");
-    writeln!(out, "    let token = token.map(|t| t.to_string());");
-    writeln!(out, "    let initial_caller_token = token.clone();");
+    writeln!(out, "    let token = token.map(|token| token.to_string());");
     writeln!(
         out,
-        "    let caller_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(initial_caller_token)));"
+        "    let caller_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(token.clone())));"
     );
-    writeln!(
-        out,
-        "    let active_token: Arc<Mutex<Option<String>>> = use_hook(|| Arc::new(Mutex::new(token.clone())));"
-    );
-    writeln!(
-        out,
-        "    if let (Ok(mut caller_store), Ok(mut token_store)) = (caller_token.lock(), active_token.lock()) {{"
-    );
-    writeln!(out, "        if *caller_store != token {{");
-    writeln!(out, "            *caller_store = token.clone();");
-    writeln!(out, "            *token_store = token.clone();");
+    writeln!(out, "    if let Ok(mut caller_token) = caller_token.lock() {{");
+    writeln!(out, "        if *caller_token != token {{");
+    writeln!(out, "            *caller_token = token;");
     writeln!(out, "        }}");
     writeln!(out, "    }}");
     writeln!(out);
@@ -962,315 +818,215 @@ fn write_context_provider(out: &mut Indenter, tables: &[TableInfo]) {
     writeln!(out);
     writeln!(out, "    use_context_provider(|| ctx.clone());");
     writeln!(out);
-
-    // use_effect for connection setup
     writeln!(out, "    use_effect(move || {{");
     writeln!(out, "        let mut connection = connection;");
     writeln!(out, "        let mut state = state;");
     writeln!(out, "        let mut error = error;");
+    writeln!(out, "        let caller_token = caller_token.clone();");
     writeln!(out, "        let uri = uri.clone();");
     writeln!(out, "        let module_name = module_name.clone();");
-    writeln!(out, "        let active_token = active_token.clone();");
-    writeln!(out, "        let table_signals = table_signals.clone();");
+    writeln!(out, "        let mut table_signals = table_signals.clone();");
     writeln!(out);
     writeln!(out, "        spawn(async move {{");
-    writeln!(out, "            let mut reconnect_attempt: u32 = 0;");
+    writeln!(out, "            state.set(ConnectionState::Connecting);");
+    writeln!(out, "            let token_for_build = caller_token");
+    writeln!(out, "                .lock()");
+    writeln!(out, "                .ok()");
+    writeln!(out, "                .and_then(|token| token.clone());");
     writeln!(out);
-    writeln!(out, "            loop {{");
-    writeln!(out, "                if reconnect_attempt == 0 {{");
-    writeln!(out, "                    state.set(ConnectionState::Connecting);");
-    writeln!(out, "                }} else {{");
+    writeln!(out, "            let mut builder = DbConnection::builder()");
+    writeln!(out, "                .with_uri(&uri)");
+    writeln!(out, "                .with_database_name(&module_name)");
+    writeln!(out, "                .with_token(token_for_build.clone())");
+    writeln!(out, "                .with_automatic_reconnect();");
+    writeln!(out, "            if token_for_build.is_some() {{");
+    writeln!(out, "                let token_provider = caller_token.clone();");
+    writeln!(out, "                builder = builder.with_token_provider(move || {{");
+    writeln!(out, "                    let token = token_provider");
+    writeln!(out, "                        .lock()");
+    writeln!(out, "                        .ok()");
+    writeln!(out, "                        .and_then(|token| token.clone());");
+    writeln!(out, "                    async move {{");
     writeln!(
         out,
-        "                    let delay_ms = reconnect_delay_ms(reconnect_attempt);"
+        "                        token.ok_or_else(|| spacetimedb_sdk::Error::TokenProvider {{"
     );
     writeln!(
         out,
-        "                    state.set(ConnectionState::Reconnecting {{ attempt: reconnect_attempt, delay_ms }});"
+        "                            message: \"No caller token is available to refresh\".to_string(),"
     );
-    writeln!(out, "                }}");
-    writeln!(out);
-    writeln!(out, "                let token_for_build = active_token");
-    writeln!(out, "                    .lock()");
-    writeln!(out, "                    .ok()");
-    writeln!(out, "                    .and_then(|token| token.clone());");
-    writeln!(out, "                let had_user_token = token_for_build.is_some();");
-    writeln!(out);
-    writeln!(
-        out,
-        "                let disconnect_fatal: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));"
-    );
-    writeln!(
-        out,
-        "                let disconnect_fatal_on_disconnect = disconnect_fatal.clone();"
-    );
+    writeln!(out, "                        }})");
+    writeln!(out, "                    }}");
+    writeln!(out, "                }});");
+    writeln!(out, "            }}");
     writeln!(out);
     writeln!(
         out,
-        "                let mut connection_on_disconnect = connection.clone();"
+        "            let mut table_signals_on_connect = table_signals.clone();"
     );
-    writeln!(out, "                let mut state_on_disconnect = state.clone();");
-    writeln!(out, "                let mut error_on_disconnect = error.clone();");
-    writeln!(out, "                let mut state_on_connect = state.clone();");
-    writeln!(out, "                let mut error_on_connect = error.clone();");
+    writeln!(out, "            let mut state_on_connect = state.clone();");
+    writeln!(out, "            let mut error_on_connect = error.clone();");
     writeln!(
         out,
-        "                let mut table_signals_on_connect = table_signals.clone();"
+        "            builder = builder.on_connect(move |conn, identity, token| {{"
     );
-    writeln!(
-        out,
-        "                let active_token_on_connect = active_token.clone();"
-    );
-    writeln!(out);
-    writeln!(out, "                let conn_builder = DbConnection::builder()");
-    writeln!(out, "                    .with_uri(&uri)");
-    writeln!(out, "                    .with_database_name(&module_name)");
-    writeln!(out, "                    .with_token(token_for_build.clone())");
-    writeln!(out, "                    .on_connect(move |conn, identity, token| {{");
-
-    // Generate on_connect body: populate initial rows and register callbacks for each table
     for table in tables {
         let snake = &table.accessor_snake;
-        writeln!(out, "                    // Populate initial rows for {snake}");
         writeln!(
             out,
-            "                    let current: Vec<{}> = conn.db.{snake}().iter().collect();",
-            table.row_type,
+            "                let current: Vec<{}> = conn.db.{snake}().iter().collect();",
+            table.row_type
+        );
+        writeln!(out, "                table_signals_on_connect.{snake}.set(current);");
+        writeln!(out, "                conn.db.{snake}().on_insert(move |ctx, _row| {{");
+        writeln!(
+            out,
+            "                    let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
+            table.row_type
         );
         writeln!(
             out,
-            "                    table_signals_on_connect.{snake}.set(current);"
+            "                    table_signals_on_connect.{snake}.set(updated);"
         );
-        writeln!(out);
-        writeln!(out, "                    // Keep signal in sync on changes");
-        writeln!(
-            out,
-            "                    conn.db.{snake}().on_insert(move |ctx, _row| {{"
-        );
-        writeln!(
-            out,
-            "                        let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
-            table.row_type,
-        );
-        writeln!(
-            out,
-            "                        table_signals_on_connect.{snake}.set(updated);"
-        );
-        writeln!(out, "                    }});");
+        writeln!(out, "                }});");
         if table.has_primary_key {
             writeln!(
                 out,
-                "                    conn.db.{snake}().on_update(move |ctx, _old, _new| {{"
+                "                conn.db.{snake}().on_update(move |ctx, _old, _new| {{"
             );
             writeln!(
                 out,
-                "                        let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
-                table.row_type,
+                "                    let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
+                table.row_type
             );
             writeln!(
                 out,
-                "                        table_signals_on_connect.{snake}.set(updated);"
+                "                    table_signals_on_connect.{snake}.set(updated);"
             );
-            writeln!(out, "                    }});");
+            writeln!(out, "                }});");
         }
+        writeln!(out, "                conn.db.{snake}().on_delete(move |ctx, _row| {{");
         writeln!(
             out,
-            "                    conn.db.{snake}().on_delete(move |ctx, _row| {{"
+            "                    let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
+            table.row_type
         );
         writeln!(
             out,
-            "                        let updated: Vec<{}> = ctx.db.{snake}().iter().collect();",
-            table.row_type,
+            "                    table_signals_on_connect.{snake}.set(updated);"
         );
-        writeln!(
-            out,
-            "                        table_signals_on_connect.{snake}.set(updated);"
-        );
-        writeln!(out, "                    }});");
+        writeln!(out, "                }});");
     }
-
-    writeln!(out, "                        if !had_user_token {{");
+    writeln!(out, "                error_on_connect.set(None);");
     writeln!(
         out,
-        "                            if let Ok(mut token_store) = active_token_on_connect.lock() {{"
+        "                state_on_connect.set(ConnectionState::Connected(identity, token.to_string()));"
     );
+    writeln!(out, "            }});");
+    writeln!(out);
+    writeln!(out, "            let mut state_on_reconnect = state.clone();");
+    writeln!(out, "            let mut error_on_reconnect = error.clone();");
     writeln!(
         out,
-        "                                *token_store = Some(token.to_string());"
+        "            builder = builder.on_automatic_reconnect(move |_conn, identity, token| {{"
     );
-    writeln!(out, "                            }}");
-    writeln!(out, "                        }}");
+    writeln!(out, "                error_on_reconnect.set(None);");
+    writeln!(
+        out,
+        "                state_on_reconnect.set(ConnectionState::Connected(identity, token.to_string()));"
+    );
+    writeln!(out, "            }});");
     writeln!(out);
     writeln!(
         out,
-        "                        // Store the assigned Identity and private access token in state so the app"
+        "            let mut connection_on_connect_error = connection.clone();"
+    );
+    writeln!(out, "            let mut state_on_connect_error = state.clone();");
+    writeln!(out, "            let mut error_on_connect_error = error.clone();");
+    writeln!(
+        out,
+        "            builder = builder.on_connect_error(move |_ctx, err, next| {{"
     );
     writeln!(
         out,
-        "                        // can persist the token (JWT) and reuse it for future reconnections via `with_token`."
+        "                error_on_connect_error.set(Some(err.to_string()));"
     );
-    writeln!(out, "                        error_on_connect.set(None);");
+    writeln!(out, "                if let Some(next) = next {{");
     writeln!(
         out,
-        "                        state_on_connect.set(ConnectionState::Connected(identity, token.to_string()));"
+        "                    state_on_connect_error.set(ConnectionState::Reconnecting {{"
     );
-    writeln!(out, "                    }})");
+    writeln!(out, "                        attempt: next.attempt,");
     writeln!(
         out,
-        "                    .on_disconnect(move |_ctx, err: Option<spacetimedb_sdk::Error>| {{"
-    );
-    writeln!(out, "                        connection_on_disconnect.set(None);");
-    writeln!(out, "                        if let Some(e) = err {{");
-    writeln!(
-        out,
-        "                            error_on_disconnect.set(Some::<String>(e.to_string()));"
-    );
-    writeln!(out, "                            if is_fatal_connection_error(&e) {{");
-    writeln!(
-        out,
-        "                                if let Ok(mut fatal) = disconnect_fatal_on_disconnect.lock() {{"
-    );
-    writeln!(out, "                                    *fatal = true;");
-    writeln!(out, "                                }}");
-    writeln!(out, "                            }}");
-    writeln!(out, "                        }}");
-    writeln!(
-        out,
-        "                        state_on_disconnect.set(ConnectionState::Disconnected);"
+        "                        delay_ms: next.delay.as_millis().min(u64::MAX as u128) as u64,"
     );
     writeln!(out, "                    }});");
-    writeln!(out, "                #[cfg(target_arch = \"wasm32\")]");
-    writeln!(out, "                let build_res = conn_builder.build().await;");
-    writeln!(out, "                #[cfg(not(target_arch = \"wasm32\"))]");
-    writeln!(out, "                let build_res = conn_builder.build();");
-    writeln!(out, "                let conn = match build_res {{");
-    writeln!(out, "                    Ok(conn) => conn,");
-    writeln!(out, "                    Err(e) => {{");
-    writeln!(out, "                        connection.set(None);");
-    writeln!(out, "                        error.set(Some::<String>(e.to_string()));");
-    writeln!(out, "                        if is_fatal_connection_error(&e) {{");
-    writeln!(out, "                            state.set(ConnectionState::Error);");
+    writeln!(out, "                }} else {{");
+    writeln!(out, "                    connection_on_connect_error.set(None);");
     writeln!(
         out,
-        "                            let failed_token = token_for_build.clone();"
+        "                    state_on_connect_error.set(ConnectionState::Error);"
     );
-    writeln!(out, "                            loop {{");
-    writeln!(out, "                                reconnect_sleep(1000).await;");
-    writeln!(
-        out,
-        "                                let current_token = active_token.lock().ok().and_then(|t| t.clone());"
-    );
-    writeln!(
-        out,
-        "                                if current_token != failed_token {{"
-    );
-    writeln!(out, "                                    reconnect_attempt = 0;");
-    writeln!(out, "                                    break;");
-    writeln!(out, "                                }}");
-    writeln!(out, "                            }}");
-    writeln!(out, "                            continue;");
-    writeln!(out, "                        }}");
-    writeln!(
-        out,
-        "                        reconnect_attempt = reconnect_attempt.saturating_add(1);"
-    );
-    writeln!(
-        out,
-        "                        if !should_retry_reconnect(reconnect_attempt) {{"
-    );
-    writeln!(out, "                            state.set(ConnectionState::Error);");
-    writeln!(out, "                            break;");
-    writeln!(out, "                        }}");
-    writeln!(
-        out,
-        "                        let delay_ms = reconnect_delay_ms(reconnect_attempt);"
-    );
-    writeln!(
-        out,
-        "                        state.set(ConnectionState::Reconnecting {{ attempt: reconnect_attempt, delay_ms }});"
-    );
-    writeln!(out, "                        reconnect_sleep(delay_ms).await;");
-    writeln!(out, "                        continue;");
-    writeln!(out, "                    }}");
-    writeln!(out, "                }};");
+    writeln!(out, "                }}");
+    writeln!(out, "            }});");
     writeln!(out);
     writeln!(
         out,
-        "                let shared_conn: Arc<DbConnection> = Arc::new(conn);"
+        "            let mut connection_on_disconnect = connection.clone();"
     );
-    writeln!(out, "                connection.set(Some(shared_conn.clone()));");
-    writeln!(out, "                reconnect_attempt = 0;");
-    writeln!(out);
-    writeln!(out, "                let run_result = shared_conn.run_async().await;");
-    writeln!(out, "                connection.set(None);");
-    writeln!(out);
+    writeln!(out, "            let mut state_on_disconnect = state;");
+    writeln!(out, "            let mut error_on_disconnect = error;");
     writeln!(
         out,
-        "                let disconnected_with_fatal_error = disconnect_fatal"
+        "            let conn_builder = builder.on_disconnect(move |_ctx, err, next| {{"
     );
-    writeln!(out, "                    .lock()");
-    writeln!(out, "                    .ok()");
-    writeln!(out, "                    .map(|fatal| *fatal)");
-    writeln!(out, "                    .unwrap_or(false);");
-    writeln!(out, "                if disconnected_with_fatal_error {{");
+    writeln!(
+        out,
+        "                let error_message = err.map(|err| err.to_string());"
+    );
+    writeln!(out, "                error_on_disconnect.set(error_message.clone());");
+    writeln!(out, "                if let Some(next) = next {{");
+    writeln!(
+        out,
+        "                    state_on_disconnect.set(ConnectionState::Reconnecting {{"
+    );
+    writeln!(out, "                        attempt: next.attempt,");
+    writeln!(
+        out,
+        "                        delay_ms: next.delay.as_millis().min(u64::MAX as u128) as u64,"
+    );
+    writeln!(out, "                    }});");
+    writeln!(out, "                }} else {{");
+    writeln!(out, "                    connection_on_disconnect.set(None);");
+    writeln!(
+        out,
+        "                    state_on_disconnect.set(if error_message.is_some() {{"
+    );
+    writeln!(out, "                        ConnectionState::Error");
+    writeln!(out, "                    }} else {{");
+    writeln!(out, "                        ConnectionState::Disconnected");
+    writeln!(out, "                    }});");
+    writeln!(out, "                }}");
+    writeln!(out, "            }});");
+    writeln!(out);
+    writeln!(out, "            #[cfg(target_arch = \"wasm32\")]");
+    writeln!(out, "            let build_res = conn_builder.build().await;");
+    writeln!(out, "            #[cfg(not(target_arch = \"wasm32\"))]");
+    writeln!(out, "            let build_res = conn_builder.build();");
+    writeln!(out, "            let conn = match build_res {{");
+    writeln!(out, "                Ok(conn) => conn,");
+    writeln!(out, "                Err(err) => {{");
+    writeln!(out, "                    error.set(Some(err.to_string()));");
     writeln!(out, "                    state.set(ConnectionState::Error);");
-    writeln!(out, "                    let failed_token = token_for_build.clone();");
-    writeln!(out, "                    loop {{");
-    writeln!(out, "                        reconnect_sleep(1000).await;");
-    writeln!(
-        out,
-        "                        let current_token = active_token.lock().ok().and_then(|t| t.clone());"
-    );
-    writeln!(out, "                        if current_token != failed_token {{");
-    writeln!(out, "                            reconnect_attempt = 0;");
-    writeln!(out, "                            break;");
-    writeln!(out, "                        }}");
-    writeln!(out, "                    }}");
-    writeln!(out, "                    continue;");
+    writeln!(out, "                    return;");
     writeln!(out, "                }}");
+    writeln!(out, "            }};");
     writeln!(out);
-    writeln!(out, "                if let Err(e) = run_result {{");
-    writeln!(out, "                    error.set(Some::<String>(e.to_string()));");
-    writeln!(out, "                    if is_fatal_connection_error(&e) {{");
-    writeln!(out, "                        state.set(ConnectionState::Error);");
-    writeln!(
-        out,
-        "                        let failed_token = token_for_build.clone();"
-    );
-    writeln!(out, "                        loop {{");
-    writeln!(out, "                            reconnect_sleep(1000).await;");
-    writeln!(
-        out,
-        "                            let current_token = active_token.lock().ok().and_then(|t| t.clone());"
-    );
-    writeln!(out, "                            if current_token != failed_token {{");
-    writeln!(out, "                                reconnect_attempt = 0;");
-    writeln!(out, "                                break;");
-    writeln!(out, "                            }}");
-    writeln!(out, "                        }}");
-    writeln!(out, "                        continue;");
-    writeln!(out, "                    }}");
-    writeln!(out, "                }}");
-    writeln!(out);
-    writeln!(
-        out,
-        "                reconnect_attempt = reconnect_attempt.saturating_add(1);"
-    );
-    writeln!(out, "                if !should_retry_reconnect(reconnect_attempt) {{");
-    writeln!(out, "                    state.set(ConnectionState::Error);");
-    writeln!(out, "                    break;");
-    writeln!(out, "                }}");
-    writeln!(out);
-    writeln!(
-        out,
-        "                let delay_ms = reconnect_delay_ms(reconnect_attempt);"
-    );
-    writeln!(
-        out,
-        "                state.set(ConnectionState::Reconnecting {{ attempt: reconnect_attempt, delay_ms }});"
-    );
-    writeln!(out, "                reconnect_sleep(delay_ms).await;");
-    writeln!(out, "            }}");
+    writeln!(out, "            let shared_conn = Arc::new(conn);");
+    writeln!(out, "            connection.set(Some(shared_conn.clone()));");
+    writeln!(out, "            let _ = shared_conn.run_async().await;");
+    writeln!(out, "            connection.set(None);");
     writeln!(out, "        }});");
     writeln!(out, "    }});");
     writeln!(out);
@@ -1314,7 +1070,7 @@ fn write_subscription_hook(out: &mut Indenter) {
     writeln!(out, "    use_effect(move || {{");
     writeln!(
         out,
-        "        // transition (None->Some on connect, Some->None on disconnect, Some(a)->Some(b) on reconnect)."
+        "        // Subscribe once per connection object; the SDK handles reconnect replay."
     );
     writeln!(out, "        let current = conn_signal();");
     writeln!(out, "        let mut last = last_conn;");
@@ -1323,9 +1079,12 @@ fn write_subscription_hook(out: &mut Indenter) {
     writeln!(out, "            None => {{");
     writeln!(
         out,
-        "                // Connection lost: clear the tracker so the next connection"
+        "                // Clear the tracker when this connection has ended."
     );
-    writeln!(out, "                // instance will trigger a fresh subscribe.");
+    writeln!(
+        out,
+        "                // A later connection instance will subscribe again."
+    );
     writeln!(
         out,
         "                // peek() avoids creating a reactive dependency that would loop."
@@ -1351,7 +1110,7 @@ fn write_subscription_hook(out: &mut Indenter) {
     writeln!(out, "                }}");
     writeln!(
         out,
-        "                // New or reconnected instance – store it and subscribe."
+        "                // New connection instance – store it and subscribe."
     );
     writeln!(out, "                last.set(Some(conn.clone()));");
     writeln!(out, "                let queries = queries.clone();");

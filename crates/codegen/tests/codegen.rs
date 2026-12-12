@@ -93,6 +93,25 @@ declare_tests! {
 }
 
 #[test]
+fn dioxus_uses_the_rust_sdk_reconnect_lifecycle() {
+    let module = compiled_module();
+    let dioxus = generate(module, &Dioxus, &CodegenOptions::default())
+        .into_iter()
+        .find(|file| file.filename == "dioxus.rs")
+        .expect("Dioxus bindings should include dioxus.rs")
+        .code;
+
+    assert!(dioxus.contains(".with_automatic_reconnect()"));
+    assert!(dioxus.contains(".on_automatic_reconnect("));
+    assert!(dioxus.contains(".on_connect_error("));
+    assert!(dioxus.contains("if let Some(next) = next {"));
+    assert!(dioxus.contains("delay_ms: next.delay.as_millis()"));
+    assert!(!dioxus.contains("ThreadSleep"));
+    assert!(!dioxus.contains("reconnect_delay_ms"));
+    assert!(!dioxus.contains("is_fatal_connection_error"));
+}
+
+#[test]
 fn test_codegen_rust_module_bindings() {
     let module = compiled_module();
     let outfiles = generate_receiver_bindings(module, ReceiverLanguage::Rust, None)
