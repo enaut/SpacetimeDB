@@ -2569,6 +2569,7 @@ pub mod test_d_table;
 pub mod test_f_table;
 pub mod my_gifts_table;
 pub mod my_player_table;
+pub mod test_e_view_table;
 pub mod get_my_schema_via_http_procedure;
 pub mod read_environment_procedure;
 pub mod return_value_procedure;
@@ -2609,6 +2610,7 @@ pub use my_player_table::*;
 pub use person_table::*;
 pub use player_table::*;
 pub use test_d_table::*;
+pub use test_e_view_table::*;
 pub use test_f_table::*;
 pub use add_reducer::add;
 pub use add_player_reducer::add_player;
@@ -2829,6 +2831,7 @@ pub struct DbUpdate {
     person: __sdk::TableUpdate<Person>,
     player: __sdk::TableUpdate<Player>,
     test_d: __sdk::TableUpdate<TestD>,
+    test_e_view: __sdk::TableUpdate<TestE>,
     test_f: __sdk::TableUpdate<TestFoobar>,
 }
 
@@ -2849,6 +2852,7 @@ impl TryFrom<__ws::v2::TransactionUpdate> for DbUpdate {
     "person" => db_update.person.append(person_table::parse_table_update(table_update)?),
     "player" => db_update.player.append(player_table::parse_table_update(table_update)?),
     "test_d" => db_update.test_d.append(test_d_table::parse_table_update(table_update)?),
+    "test_e_view" => db_update.test_e_view.append(test_e_view_table::parse_table_update(table_update)?),
     "test_f" => db_update.test_f.append(test_f_table::parse_table_update(table_update)?),
 
                 unknown => {
@@ -2882,6 +2886,7 @@ impl __sdk::DbUpdate for DbUpdate {
         diff.test_f = cache.apply_diff_to_table::<TestFoobar>("test_f", &self.test_f);
         diff.my_gifts = cache.apply_diff_to_table::<ReceivedGift>("my_gifts", &self.my_gifts);
         diff.my_player = cache.apply_diff_to_table::<Player>("my_player", &self.my_player);
+        diff.test_e_view = cache.apply_diff_to_table::<TestE>("test_e_view", &self.test_e_view).with_updates_by_pk(|row| &row.id);
 
                     diff
                 }
@@ -2898,6 +2903,7 @@ for table_rows in raw.tables {
                 "person" => db_update.person.append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "player" => db_update.player.append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "test_d" => db_update.test_d.append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
+                "test_e_view" => db_update.test_e_view.append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 "test_f" => db_update.test_f.append(__sdk::parse_row_list_as_inserts(table_rows.rows)?),
                 unknown => { return Err(__sdk::InternalError::unknown_name("table", unknown, "QueryRows").into()); }
 }}        Ok(db_update)
@@ -2915,6 +2921,7 @@ for table_rows in raw.tables {
                 "person" => db_update.person.append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "player" => db_update.player.append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "test_d" => db_update.test_d.append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
+                "test_e_view" => db_update.test_e_view.append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 "test_f" => db_update.test_f.append(__sdk::parse_row_list_as_deletes(table_rows.rows)?),
                 unknown => { return Err(__sdk::InternalError::unknown_name("table", unknown, "QueryRows").into()); }
 }}        Ok(db_update)
@@ -2934,6 +2941,7 @@ pub struct AppliedDiff<'r> {
     person: __sdk::TableAppliedDiff<'r, Person>,
     player: __sdk::TableAppliedDiff<'r, Player>,
     test_d: __sdk::TableAppliedDiff<'r, TestD>,
+    test_e_view: __sdk::TableAppliedDiff<'r, TestE>,
     test_f: __sdk::TableAppliedDiff<'r, TestFoobar>,
     __unused: std::marker::PhantomData<&'r ()>,
 }
@@ -2954,6 +2962,7 @@ impl<'r> __sdk::AppliedDiff<'r> for AppliedDiff<'r> {
         callbacks.invoke_table_row_callbacks::<Person>("person", &self.person, event);
         callbacks.invoke_table_row_callbacks::<Player>("player", &self.player, event);
         callbacks.invoke_table_row_callbacks::<TestD>("test_d", &self.test_d, event);
+        callbacks.invoke_table_row_callbacks::<TestE>("test_e_view", &self.test_e_view, event);
         callbacks.invoke_table_row_callbacks::<TestFoobar>("test_f", &self.test_f, event);
 }
 }
@@ -3695,6 +3704,7 @@ fn register_tables(client_cache: &mut __sdk::ClientCache<Self>) {
         person_table::register_table(client_cache);
         player_table::register_table(client_cache);
         test_d_table::register_table(client_cache);
+        test_e_view_table::register_table(client_cache);
         test_f_table::register_table(client_cache);
 }
 const ALL_TABLE_NAMES: &'static [&'static str] = &[
@@ -3707,6 +3717,7 @@ const ALL_TABLE_NAMES: &'static [&'static str] = &[
         "person",
         "player",
         "test_d",
+        "test_e_view",
         "test_f",
 ];
 }
@@ -6055,6 +6066,236 @@ impl __sdk::__query_builder::HasIxCols for TestE {
 }
 
 impl __sdk::__query_builder::CanBeLookupTable for TestE {}
+
+'''
+"test_e_view_table.rs" = '''
+// THIS FILE IS AUTOMATICALLY GENERATED BY SPACETIMEDB. EDITS TO THIS FILE
+// WILL NOT BE SAVED. MODIFY TABLES IN YOUR MODULE SOURCE CODE INSTEAD.
+
+#![allow(unused, clippy::all)]
+use spacetimedb_sdk::__codegen::{
+	self as __sdk,
+	__lib,
+	__sats,
+	__ws,
+};
+use super::test_e_type::TestE;
+
+/// Table handle for the table `test_e_view`.
+///
+/// Obtain a handle from the [`TestEViewTableAccess::test_e_view`] method on [`super::RemoteTables`],
+/// like `ctx.db.test_e_view()`.
+///
+/// Users are encouraged not to explicitly reference this type,
+/// but to directly chain method calls,
+/// like `ctx.db.test_e_view().on_insert(...)`.
+pub struct TestEViewTableHandle<'ctx> {
+    imp: __sdk::TableHandle<TestE>,
+    ctx: std::marker::PhantomData<&'ctx super::RemoteTables>,
+}
+
+/// Lifetime-aware accessor marker for the table `test_e_view`.
+pub struct TestEViewTableAccessor;
+
+impl __sdk::TableAccessor<super::RemoteTables> for TestEViewTableAccessor {
+    type Row = TestE;
+    type Handle<'db> = TestEViewTableHandle<'db>;
+
+    fn get<'db>(db: &'db super::RemoteTables) -> Self::Handle<'db> {
+        db.test_e_view()
+    }
+}
+
+#[allow(non_camel_case_types)]
+/// Extension trait for access to the table `test_e_view`.
+///
+/// Implemented for [`super::RemoteTables`].
+pub trait TestEViewTableAccess {
+    #[allow(non_snake_case)]
+    /// Obtain a [`TestEViewTableHandle`], which mediates access to the table `test_e_view`.
+    fn test_e_view(&self) -> TestEViewTableHandle<'_>;
+}
+
+impl TestEViewTableAccess for super::RemoteTables {
+    fn test_e_view(&self) -> TestEViewTableHandle<'_> {
+        TestEViewTableHandle {
+            imp: self.imp.get_table::<TestE>("test_e_view"),
+            ctx: std::marker::PhantomData,
+        }
+    }
+}
+
+pub struct TestEViewInsertCallbackId(__sdk::CallbackId);
+pub struct TestEViewDeleteCallbackId(__sdk::CallbackId);
+
+impl<'ctx> __sdk::TableLike for TestEViewTableHandle<'ctx> {
+    type Row = TestE;
+    type EventContext = super::EventContext;
+
+    fn count(&self) -> u64 { self.imp.count() }
+    fn iter(&self) -> impl Iterator<Item = TestE> + '_ { self.imp.iter() }
+}
+
+impl<'ctx> __sdk::Table for TestEViewTableHandle<'ctx> {
+    type Row = TestE;
+    type EventContext = super::EventContext;
+
+    fn count(&self) -> u64 { self.imp.count() }
+    fn iter(&self) -> impl Iterator<Item = TestE> + '_ { self.imp.iter() }
+
+    type InsertCallbackId = TestEViewInsertCallbackId;
+
+    fn on_insert(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row) + Send + 'static,
+    ) -> TestEViewInsertCallbackId {
+        TestEViewInsertCallbackId(self.imp.on_insert(Box::new(callback)))
+    }
+
+    fn remove_on_insert(&self, callback: TestEViewInsertCallbackId) {
+        self.imp.remove_on_insert(callback.0)
+    }
+
+    type DeleteCallbackId = TestEViewDeleteCallbackId;
+
+    fn on_delete(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row) + Send + 'static,
+    ) -> TestEViewDeleteCallbackId {
+        TestEViewDeleteCallbackId(self.imp.on_delete(Box::new(callback)))
+    }
+
+    fn remove_on_delete(&self, callback: TestEViewDeleteCallbackId) {
+        self.imp.remove_on_delete(callback.0)
+    }
+}
+
+impl<'ctx> __sdk::WithInsert for TestEViewTableHandle<'ctx> {
+    type InsertCallbackId = TestEViewInsertCallbackId;
+
+    fn on_insert(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row) + Send + 'static,
+    ) -> TestEViewInsertCallbackId {
+        TestEViewInsertCallbackId(self.imp.on_insert(Box::new(callback)))
+    }
+
+    fn remove_on_insert(&self, callback: TestEViewInsertCallbackId) {
+        self.imp.remove_on_insert(callback.0)
+    }
+}
+
+impl<'ctx> __sdk::WithDelete for TestEViewTableHandle<'ctx> {
+    type DeleteCallbackId = TestEViewDeleteCallbackId;
+
+    fn on_delete(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row) + Send + 'static,
+    ) -> TestEViewDeleteCallbackId {
+        TestEViewDeleteCallbackId(self.imp.on_delete(Box::new(callback)))
+    }
+
+    fn remove_on_delete(&self, callback: TestEViewDeleteCallbackId) {
+        self.imp.remove_on_delete(callback.0)
+    }
+}
+
+pub struct TestEViewUpdateCallbackId(__sdk::CallbackId);
+
+impl<'ctx> __sdk::TableWithPrimaryKey for TestEViewTableHandle<'ctx> {
+    type UpdateCallbackId = TestEViewUpdateCallbackId;
+
+    fn on_update(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row, &Self::Row) + Send + 'static,
+    ) -> TestEViewUpdateCallbackId {
+        TestEViewUpdateCallbackId(self.imp.on_update(Box::new(callback)))
+    }
+
+    fn remove_on_update(&self, callback: TestEViewUpdateCallbackId) {
+        self.imp.remove_on_update(callback.0)
+    }
+}
+
+impl<'ctx> __sdk::WithUpdate for TestEViewTableHandle<'ctx> {
+    type UpdateCallbackId = TestEViewUpdateCallbackId;
+
+    fn on_update(
+        &self,
+        callback: impl FnMut(&Self::EventContext, &Self::Row, &Self::Row) + Send + 'static,
+    ) -> TestEViewUpdateCallbackId {
+        TestEViewUpdateCallbackId(self.imp.on_update(Box::new(callback)))
+    }
+
+    fn remove_on_update(&self, callback: TestEViewUpdateCallbackId) {
+        self.imp.remove_on_update(callback.0)
+    }
+}
+
+        /// Access to the `id` unique index on the table `test_e_view`,
+        /// which allows point queries on the field of the same name
+        /// via the [`TestEViewIdUnique::find`] method.
+        ///
+        /// Users are encouraged not to explicitly reference this type,
+        /// but to directly chain method calls,
+        /// like `ctx.db.test_e_view().id().find(...)`.
+        pub struct TestEViewIdUnique<'ctx> {
+            imp: __sdk::UniqueConstraintHandle<TestE, u64>,
+            phantom: std::marker::PhantomData<&'ctx super::RemoteTables>,
+        }
+
+        impl<'ctx> TestEViewTableHandle<'ctx> {
+            /// Get a handle on the `id` unique index on the table `test_e_view`.
+            pub fn id(&self) -> TestEViewIdUnique<'ctx> {
+                TestEViewIdUnique {
+                    imp: self.imp.get_unique_constraint::<u64>("id"),
+                    phantom: std::marker::PhantomData,
+                }
+            }
+        }
+
+        impl<'ctx> TestEViewIdUnique<'ctx> {
+            /// Find the subscribed row whose `id` column value is equal to `col_val`,
+            /// if such a row is present in the client cache.
+            pub fn find(&self, col_val: &u64) -> Option<TestE> {
+                self.imp.find(col_val)
+            }
+        }
+        
+#[doc(hidden)]
+pub(super) fn register_table(client_cache: &mut __sdk::ClientCache<super::RemoteModule>) {
+
+    let _table = client_cache.get_or_make_table::<TestE>("test_e_view");
+    _table.add_unique_constraint::<u64>("id", |row| &row.id);
+}
+
+#[doc(hidden)]
+pub(super) fn parse_table_update(
+    raw_updates: __ws::v2::TableUpdate,
+) -> __sdk::Result<__sdk::TableUpdate<TestE>> {
+    __sdk::TableUpdate::parse_table_update(raw_updates).map_err(|e| {
+        __sdk::InternalError::failed_parse(
+            "TableUpdate<TestE>",
+            "TableUpdate",
+        ).with_cause(e).into()
+    })
+}
+
+        #[allow(non_camel_case_types)]
+        /// Extension trait for query builder access to the table `TestE`.
+        ///
+        /// Implemented for [`__sdk::QueryTableAccessor`].
+        pub trait test_e_viewQueryTableAccess {
+            #[allow(non_snake_case)]
+            /// Get a query builder for the table `TestE`.
+            fn test_e_view(&self) -> __sdk::__query_builder::Table<TestE>;
+        }
+
+        impl test_e_viewQueryTableAccess for __sdk::QueryTableAccessor {
+            fn test_e_view(&self) -> __sdk::__query_builder::Table<TestE> {
+                __sdk::__query_builder::Table::new("test_e_view")
+            }
+        }
 
 '''
 "test_f_table.rs" = '''

@@ -1,5 +1,5 @@
 use spacetimedb_codegen::{
-    generate, generate_migration, generate_receiver_bindings, CodegenOptions, Csharp, ImportExtension,
+    generate, generate_migration, generate_receiver_bindings, CodegenOptions, Csharp, Dioxus, ImportExtension,
     ReceiverLanguage, Rust, TypeScript, GENERATED_MIGRATION_MARKER,
 };
 use spacetimedb_data_structures::map::HashMap;
@@ -91,6 +91,40 @@ declare_tests! {
     test_codegen_csharp => Csharp { namespace: "SpacetimeDB" },
     test_codegen_typescript => TypeScript::default(),
     test_codegen_rust => Rust,
+    test_codegen_dioxus => Dioxus,
+}
+
+#[test]
+fn dioxus_uses_the_rust_sdk_reconnect_lifecycle() {
+    let module = compiled_module();
+    let dioxus = generate(module, &Dioxus, &CodegenOptions::default())
+        .into_iter()
+        .find(|file| file.filename == "dioxus.rs")
+        .expect("Dioxus bindings should include dioxus.rs")
+        .code;
+
+    assert!(dioxus.contains(".with_automatic_reconnect()"));
+    assert!(dioxus.contains(".on_automatic_reconnect("));
+    assert!(dioxus.contains(".on_connect_error("));
+    assert!(dioxus.contains("if let Some(next) = next {"));
+    assert!(dioxus.contains("delay_ms: next.delay.as_millis()"));
+    assert!(!dioxus.contains("ThreadSleep"));
+    assert!(!dioxus.contains("reconnect_delay_ms"));
+    assert!(!dioxus.contains("is_fatal_connection_error"));
+}
+
+#[test]
+fn dioxus_reducer_bindings_use_sdk_file_types() {
+    let module = compiled_module();
+    let outfiles = generate(module, &Dioxus, &CodegenOptions::default())
+        .into_iter()
+        .map(|file| (file.filename, file.code))
+        .collect::<HashMap<_, _>>();
+
+    for reducer in ["set_avatar", "give"] {
+        let generated = &outfiles[&format!("{reducer}_reducer.rs")];
+        assert!(generated.contains("__sdk::FileRef"));
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ expression: unhash(&files.dropped.code)
 // A migration from the database schema with hash
 // HASH.
 //
-// Include it in your module with `mod migration_7aa9f9e29030cf65;`,
+// Include it in your module with `mod migration_29ef5a3e3050649a;`,
 // then fill in `migrate` in the `migrate` submodule, which is yours to edit.
 //
 // When this module is published to a database with that schema,
