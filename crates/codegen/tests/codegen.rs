@@ -114,6 +114,20 @@ fn dioxus_uses_the_rust_sdk_reconnect_lifecycle() {
 }
 
 #[test]
+fn dioxus_reducer_bindings_use_sdk_file_types() {
+    let module = compiled_module();
+    let outfiles = generate(module, &Dioxus, &CodegenOptions::default())
+        .into_iter()
+        .map(|file| (file.filename, file.code))
+        .collect::<HashMap<_, _>>();
+
+    for reducer in ["set_avatar", "give"] {
+        let generated = &outfiles[&format!("{reducer}_reducer.rs")];
+        assert!(generated.contains("__sdk::FileRef"));
+    }
+}
+
+#[test]
 fn test_codegen_rust_module_bindings() {
     let module = compiled_module();
     let outfiles = generate_receiver_bindings(module, ReceiverLanguage::Rust, None)

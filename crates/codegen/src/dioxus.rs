@@ -276,6 +276,8 @@ fn write_type_inline<W: std::fmt::Write>(
         AlgebraicTypeUse::Timestamp => write!(out, "__sdk::Timestamp").unwrap(),
         AlgebraicTypeUse::TimeDuration => write!(out, "__sdk::TimeDuration").unwrap(),
         AlgebraicTypeUse::Uuid => write!(out, "__sdk::Uuid").unwrap(),
+        AlgebraicTypeUse::FileRef => write!(out, "__sdk::FileRef").unwrap(),
+        AlgebraicTypeUse::FileId => write!(out, "__sdk::FileId").unwrap(),
         AlgebraicTypeUse::ScheduleAt => write!(out, "__sdk::ScheduleAt").unwrap(),
         AlgebraicTypeUse::Option(inner) => {
             write!(out, "Option<").unwrap();
